@@ -27,7 +27,8 @@ from src.inference import (
 
 def parse_args():
     parser = argparse.ArgumentParser()
-    parser.add_argument(
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument(
         "--sample",
         help="Sample stem from sample_input/, for example 'karnataka_nc_g1_r0010'.",
     )
@@ -36,7 +37,7 @@ def parse_args():
         default="sample_input",
         help="Directory containing bundled or user-provided sample pairs.",
     )
-    parser.add_argument(
+    source.add_argument(
         "--s2",
         help="Path to a Sentinel-2 GeoTIFF. If it ends with '_s2.tif', the matching corridor file is inferred automatically.",
     )
@@ -55,7 +56,12 @@ def parse_args():
         action="store_true",
         help="Allow TerraTorch to fetch pretrained backbone weights from the internet. The default expects a complete checkpoint supplied via --weights.",
     )
-    return parser.parse_args()
+    args = parser.parse_args()
+    if not 0 <= args.threshold <= 1:
+        parser.error("--threshold must be between 0 and 1")
+    if args.corridor and not args.s2:
+        parser.error("--corridor requires --s2")
+    return args
 
 
 def main():
@@ -68,12 +74,12 @@ def main():
         sample_dir=args.sample_dir,
     )
 
+    s2_tensor, corridor_tensor = load_input_tensors(s2_path, corridor_path, device)
     model = load_model(
         args.weights,
         device=device,
         allow_backbone_download=args.allow_backbone_download,
     )
-    s2_tensor, corridor_tensor = load_input_tensors(s2_path, corridor_path, device)
     result = predict(
         model,
         s2_tensor,

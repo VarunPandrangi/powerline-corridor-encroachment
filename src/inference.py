@@ -9,8 +9,7 @@ import torch
 import torch.nn.functional as F
 
 from src.model import load_checkpoint_model
-
-KEEP_BANDS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11]
+from src.rasters import KEEP_BANDS, open_aligned_pair
 S2_NORM = 10000.0
 TM_SIZE = 224
 DEFAULT_THRESHOLD = 0.30
@@ -55,47 +54,11 @@ def _resize_array(arr, mode):
     )
 
 
-def _read_tiff(path, band=0):
-    try:
-        import rasterio
-
-        with rasterio.open(path) as ds:
-            if band == 0:
-                data = ds.read()
-                return data if data.ndim == 3 else data[np.newaxis, :, :]
-            return ds.read(band)
-    except ModuleNotFoundError:
-        try:
-            import tifffile
-        except ModuleNotFoundError as exc:
-            raise ModuleNotFoundError(
-                "Install either rasterio or tifffile+imagecodecs before running inference."
-            ) from exc
-
-        data = tifffile.imread(path)
-        if band == 0:
-            if data.ndim == 2:
-                return data[np.newaxis, :, :]
-            if data.shape[0] <= 16:
-                return data
-            if data.shape[-1] <= 16:
-                return data.transpose(2, 0, 1)
-            return data
-        if data.ndim == 2:
-            return data
-        if data.shape[0] <= 16:
-            return data[band - 1]
-        if data.shape[-1] <= 16:
-            return data[..., band - 1]
-        return data
-
-
 def load_input_tensors(s2_path, corridor_path, device):
-    s2 = _read_tiff(s2_path).astype(np.float32) / S2_NORM
-    s2 = np.clip(s2[KEEP_BANDS], 0, 3.0)
-
-    corridor = _read_tiff(corridor_path, band=1).astype(np.float32)[np.newaxis]
-
+    with open_aligned_pair(s2_path, corridor_path) as (image, mask):
+        s2 = image.read(KEEP_BANDS, out_dtype="float32", masked=True).filled(0) / S2_NORM
+        corridor = mask.read([1], out_dtype="float32", masked=True).filled(0)
+    s2 = np.clip(s2, 0, 3.0)
     s2_tensor = torch.from_numpy(_resize_array(s2, "bilinear")).unsqueeze(0).to(device)
     corridor_tensor = torch.from_numpy(
         (_resize_array(corridor, "nearest") > 0.5).astype(np.float32)

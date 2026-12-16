@@ -23,8 +23,24 @@ python infer.py --sample karnataka_nc_g1_r0010 --weights checkpoints/best_model.
 python demo.py --weights checkpoints/best_model.pt
 ```
 
-For your own pair, pass `--s2 PATH --corridor PATH`. [Notebook setup](docs/platform_setup.md) covers Kaggle and Colab. [Training configuration](configs/train_config.json) and the [experiment notebook](notebooks/notebook-%20aeon.ipynb) record the training workflow. The four sample pairs are intended for inspection and smoke checks. Re-training requires the original training manifest and imagery.
+For your own pair, pass `--s2 PATH --corridor PATH`. [Notebook setup](docs/platform_setup.md) covers Kaggle and Colab. [Training configuration](configs/train_config.json) and the [experiment notebook](notebooks/training-experiment.ipynb) record the training workflow. The four sample pairs are intended for inspection and smoke checks. Re-training requires the original training manifest and imagery.
 
 ## Recorded evaluation
 
 The [saved test evaluation](checkpoints/test_metrics.json) reports ROC AUC **0.787**, average precision **0.905**, F1 **0.831**, and accuracy **0.767**. See the [training curves](checkpoints/training_curves.png) and [edge feasibility notes](docs/edge_feasibility.md) for more context.
+
+## How corridor patches are evaluated
+
+A maintenance team could use a patch score to prioritize visual inspection of a corridor. Each image and mask must describe the same pixel grid. The model combines Sentinel-2 features, the corridor geometry, and the contrast between vegetation inside and outside it.
+
+```mermaid
+flowchart LR
+  A["Sentinel-2 patch + corridor mask"] --> B["Validate aligned raster pair"]
+  B --> C["TerraMind image features"]
+  B --> D["Corridor features + vegetation contrast"]
+  C --> E["Encroachment score"]
+  D --> E
+  E --> F["Candidate for human review"]
+```
+
+With the source dataset, train using `python train.py --data-dir PATH --image-dir PATH --checkpoint-dir checkpoints`. The data directory needs a `labels.csv` manifest with `stem`, `aoi`, `has_line` and `encroached`, and matching line rasters in `lines/`. The image directory holds the Sentinel-2 rasters. The training loader builds each corridor mask in memory and holds out complete geographic areas for validation and testing.

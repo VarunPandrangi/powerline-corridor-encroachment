@@ -6,20 +6,12 @@ import json
 from pathlib import Path
 
 import numpy as np
-import rasterio
+
+from src.rasters import open_aligned_pair
 
 
 def inspect_pair(directory, stem):
-    with (
-        rasterio.open(directory / f"{stem}_s2.tif") as image,
-        rasterio.open(directory / f"{stem}_corridor.tif") as mask,
-    ):
-        if image.count < 12 or mask.count != 1:
-            raise ValueError(f"{stem}: expected 12+ image bands and a single-band mask")
-        image_grid = (image.shape, image.transform, image.crs)
-        mask_grid = (mask.shape, mask.transform, mask.crs)
-        if image_grid != mask_grid:
-            raise ValueError(f"{stem}: image and mask must share a pixel grid")
+    with open_aligned_pair(directory / f"{stem}_s2.tif", directory / f"{stem}_corridor.tif") as (image, mask):
         mask_array = mask.read(1, masked=True)
         valid = mask_array.count()
         if not valid:

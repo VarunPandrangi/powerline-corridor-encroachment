@@ -1,118 +1,44 @@
-# ═══════════════════════════════════════════════════════════════
-# FINAL PIPELINE — All 5 problems fixed
-# ═══════════════════════════════════════════════════════════════
+"""Train the corridor classifier using geographically disjoint data splits."""
 
-import warnings, logging
-warnings.filterwarnings("ignore")
-logging.getLogger("rasterio").setLevel(logging.ERROR)
-
-import os, time, json
+import argparse
+import json
+import time
+from pathlib import Path
 import numpy as np
 import pandas as pd
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-import rasterio
 from torch.utils.data import Dataset, DataLoader, WeightedRandomSampler
 from torch.amp import autocast, GradScaler
-from terratorch import BACKBONE_REGISTRY
 from sklearn.metrics import roc_auc_score, f1_score, average_precision_score
 from scipy.ndimage import binary_dilation
 
-AUG_DIR   = "/kaggle/working/karnataka_2k_final"
-SRC_DIR   = "/kaggle/working/karnataka_2k"
-LINES_DIR = f"{AUG_DIR}/lines"
+from src.inference import S2_NORM, TM_SIZE
+from src.model import TerraMindEncroachmentModel
+from src.rasters import KEEP_BANDS, open_aligned_pair
 
-KEEP_BANDS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11]
-S2_BAND_NAMES = [
-    'COASTAL_AEROSOL','BLUE','GREEN','RED',
-    'RED_EDGE_1','RED_EDGE_2','RED_EDGE_3',
-    'NIR_BROAD','NIR_NARROW','WATER_VAPOR','SWIR_2',
-]
-TM_SIZE = 224
-S2_NORM = 10000.0
-
-
-# ═══════════════════════════════════════════════════════════════
-# STEP 1 — Hard-equalise corridor line lengths
-# Strategy: for every patch, keep exactly TARGET_PX pixels
-# by walking from line midpoint outward — not from centroid
-# ═══════════════════════════════════════════════════════════════
-
-TARGET_PX       = 180   # enc=0 median is 194, use slightly below
+TARGET_PIXELS = 180
 CORRIDOR_RADIUS = 4
-struct = np.ones((2*CORRIDOR_RADIUS+1, 2*CORRIDOR_RADIUS+1), dtype=bool)
-
-def equalise_corridor(stem):
-    lp = f"{LINES_DIR}/{stem}_lines.tif"
-    cp = f"{AUG_DIR}/corridor/{stem}_corridor.tif"
-
-    with rasterio.open(lp) as ds:
-        line_mask = ds.read(1)
-    with rasterio.open(cp) as ds:
-        profile = ds.profile.copy()
-
-    line_bin = (line_mask > 0)
-    coords   = np.argwhere(line_bin)
-    n_px     = len(coords)
-
-    if n_px == 0:
-        corridor = np.zeros((256, 256), dtype=np.uint8)
-    elif n_px <= TARGET_PX:
-        # Short line — use as-is, no padding
-        corridor = binary_dilation(line_bin, structure=struct).astype(np.uint8)
-    else:
-        # Long line — keep TARGET_PX pixels nearest to midpoint
-        mid_idx  = n_px // 2
-        distances = np.abs(np.arange(n_px) - mid_idx)
-        keep_idx  = np.argsort(distances)[:TARGET_PX]
-        new_line  = np.zeros_like(line_bin)
-        new_line[coords[keep_idx, 0], coords[keep_idx, 1]] = True
-        corridor = binary_dilation(new_line, structure=struct).astype(np.uint8)
-
-    profile.update(dtype=rasterio.uint8, count=1)
-    with rasterio.open(cp, 'w', **profile) as ds:
-        ds.write(corridor[np.newaxis])
-    return corridor.sum() / (256 * 256)
-
-print("STEP 1 — Equalising corridor line lengths...")
-df_all  = pd.read_csv(f"{AUG_DIR}/labels.csv")
-df_line = df_all[df_all.has_line == 1].reset_index(drop=True)
-y       = df_line.encroached.values
-
-cov_list = []
-for _, row in df_line.iterrows():
-    cov = equalise_corridor(row.stem)
-    cov_list.append(cov)
-cov_arr = np.array(cov_list)
-
-auc_cov = roc_auc_score(y, cov_arr)
-auc_cov = max(auc_cov, 1 - auc_cov)
-print(f"  Corridor coverage AUC after equalisation: {auc_cov:.4f} "
-      f"{'🟢 OK' if auc_cov < 0.60 else '🟡 HIGH' if auc_cov < 0.70 else '🔴 LEAKY'}")
-print(f"  enc=0 coverage: {cov_arr[y==0].mean():.5f}")
-print(f"  enc=1 coverage: {cov_arr[y==1].mean():.5f}")
-print(f"  Ratio: {cov_arr[y==1].mean()/(cov_arr[y==0].mean()+1e-9):.3f}x")
+DILATION_WINDOW = np.ones((2 * CORRIDOR_RADIUS + 1,) * 2, dtype=bool)
 
 
-# ═══════════════════════════════════════════════════════════════
-# STEP 2 — Build split using patch-index split on karnataka_n
-# ═══════════════════════════════════════════════════════════════
-#
-# Only 3 AOIs have usable class diversity: n, ne, nc
-# Strategy:
-#   Val  = karnataka_ne (45 enc=0, 104 enc=1) — fixed AOI
-#   Test = karnataka_nc (24 enc=0, 62 enc=1) — fixed AOI
-#   Train = all remaining (karnataka_n + nw + sw + se + c + w)
-#   karnataka_n contributes 130 enc=0 to training — critical
-#
-# Do NOT split karnataka_n — we need all its enc=0 in training
+def equalize_corridor(line_mask):
+    line = line_mask > 0
+    coords = np.argwhere(line)
+    if len(coords) > TARGET_PIXELS:
+        distance = np.abs(np.arange(len(coords)) - len(coords) // 2)
+        rows, cols = coords[np.argsort(distance, kind="stable")[:TARGET_PIXELS]].T
+        line = np.zeros_like(line)
+        line[rows, cols] = True
+    return binary_dilation(line, structure=DILATION_WINDOW).astype(np.float32)
+
 
 VAL_AOIS  = ['karnataka_ne']
 TEST_AOIS = ['karnataka_nc']
 
-def build_dataloaders(batch_size=16, num_workers=2):
-    df = pd.read_csv(f"{AUG_DIR}/labels.csv")
+def build_dataloaders(data_dir, image_dir, batch_size, num_workers):
+    df = pd.read_csv(data_dir / "labels.csv")
     df = df[df.has_line == 1].reset_index(drop=True)
 
     test  = df[df.aoi.isin(TEST_AOIS)]
@@ -123,6 +49,8 @@ def build_dataloaders(batch_size=16, num_workers=2):
     for name, sub in [("Train", train), ("Val", val), ("Test", test)]:
         n0 = int((sub.encroached==0).sum())
         n1 = int((sub.encroached==1).sum())
+        if not n0 or not n1:
+            raise ValueError(f"{name} split requires examples of both labels.")
         print(f"  {name:5s}: n={len(sub):4d}  enc0={n0:3d}  enc1={n1:4d}  "
               f"({sub.encroached.mean():.1%} enc)  "
               f"AOIs={sorted(sub.aoi.unique())}")
@@ -135,11 +63,11 @@ def build_dataloaders(batch_size=16, num_workers=2):
 
     kw = dict(num_workers=num_workers, pin_memory=True)
     return (
-        DataLoader(EncroachmentDataset(train, augment=True),
+        DataLoader(EncroachmentDataset(train, data_dir, image_dir, augment=True),
                    batch_size, sampler=sampler, drop_last=True, **kw),
-        DataLoader(EncroachmentDataset(val,   augment=False),
+        DataLoader(EncroachmentDataset(val, data_dir, image_dir, augment=False),
                    batch_size, shuffle=False, **kw),
-        DataLoader(EncroachmentDataset(test,  augment=False),
+        DataLoader(EncroachmentDataset(test, data_dir, image_dir, augment=False),
                    batch_size, shuffle=False, **kw),
         train,
     )
@@ -153,8 +81,10 @@ def build_dataloaders(batch_size=16, num_workers=2):
 # ═══════════════════════════════════════════════════════════════
 
 class EncroachmentDataset(Dataset):
-    def __init__(self, df, augment=False):
-        self.df      = df.reset_index(drop=True)
+    def __init__(self, df, data_dir, image_dir, augment=False):
+        self.df = df.reset_index(drop=True)
+        self.data_dir = data_dir
+        self.image_dir = image_dir
         self.augment = augment
 
     def __len__(self): return len(self.df)
@@ -163,12 +93,12 @@ class EncroachmentDataset(Dataset):
         row  = self.df.iloc[idx]
         stem = row["stem"]
 
-        with rasterio.open(f"{SRC_DIR}/s2/{stem}_s2.tif") as ds:
-            s2 = ds.read().astype(np.float32) / S2_NORM
-        s2 = np.clip(s2[KEEP_BANDS], 0, 3.0)
-
-        with rasterio.open(f"{AUG_DIR}/corridor/{stem}_corridor.tif") as ds:
-            corridor = ds.read(1).astype(np.float32)[np.newaxis]
+        image_path = self.image_dir / f"{stem}_s2.tif"
+        line_path = self.data_dir / "lines" / f"{stem}_lines.tif"
+        with open_aligned_pair(image_path, line_path) as (image, line):
+            s2 = image.read(KEEP_BANDS, out_dtype="float32", masked=True).filled(0) / S2_NORM
+            corridor = equalize_corridor(line.read(1, masked=True).filled(0))[np.newaxis]
+        s2 = np.clip(s2, 0, 3.0)
 
         if self.augment:
             s2, corridor = self._aug(s2, corridor)
@@ -205,9 +135,9 @@ class EncroachmentDataset(Dataset):
         if np.random.rand() < 0.4:
             s2 += np.random.normal(0, 0.025, s2.shape).astype(np.float32)
         # CutOut — random 32×32 block zeroed (forces local feature learning)
-        if np.random.rand() < 0.3:
-            r = np.random.randint(0, s2.shape[1]-32)
-            c = np.random.randint(0, s2.shape[2]-32)
+        if min(s2.shape[1:]) >= 32 and np.random.rand() < 0.3:
+            r = np.random.randint(0, s2.shape[1] - 31)
+            c = np.random.randint(0, s2.shape[2] - 31)
             s2[:, r:r+32, c:c+32] = 0.0
         return np.clip(s2, 0, 3.0), corridor
 
@@ -217,146 +147,6 @@ class EncroachmentDataset(Dataset):
 # FIX: Backbone FULLY FROZEN — 28M params / 1288 samples = overfit
 # FIX: NDVI-diff feature (in-out) replaces NDVI-in-corridor
 # FIX: Severity head removed entirely
-# ═══════════════════════════════════════════════════════════════
-
-class CorridorEncoder(nn.Module):
-    def __init__(self):
-        super().__init__()
-        self.net = nn.Sequential(
-            nn.Conv2d(1, 16, 3, padding=1, bias=False),
-            nn.BatchNorm2d(16), nn.GELU(),
-            nn.Conv2d(16, 32, 3, padding=1, bias=False),
-            nn.BatchNorm2d(32), nn.GELU(),
-        )
-    def forward(self, x, size):
-        return self.net(F.interpolate(x, size=size, mode='nearest'))
-
-
-class ClassificationHead(nn.Module):
-    def __init__(self, feat_dim):
-        super().__init__()
-        self.net = nn.Sequential(
-            nn.Linear(feat_dim, 256),
-            nn.LayerNorm(256), nn.GELU(), nn.Dropout(0.5),
-            nn.Linear(256, 128),
-            nn.LayerNorm(128), nn.GELU(), nn.Dropout(0.4),
-            nn.Linear(128, 1),
-        )
-    def forward(self, x):
-        return self.net(x).squeeze(1)
-
-
-class TerraMindModel(nn.Module):
-    def __init__(self):
-        super().__init__()
-        print("Loading terramind_v1_base ...", flush=True)
-        self.backbone = BACKBONE_REGISTRY.build(
-            'terramind_v1_base', pretrained=True,
-            modalities=['S2L2A'], bands={'S2L2A': S2_BAND_NAMES},
-        )
-        # FULLY FROZEN — no fine-tuning
-        for p in self.backbone.parameters():
-            p.requires_grad = False
-        self.backbone.eval()
-        print("✅ Backbone FULLY FROZEN")
-
-        self._feat_dim = self._probe()
-        print(f"Backbone feature dim: {self._feat_dim}")
-
-        self.corridor_enc = CorridorEncoder()
-        self.gap = nn.AdaptiveAvgPool2d(1)
-        self.gmp = nn.AdaptiveMaxPool2d(1)
-
-        # backbone(gap+gmp) + corridor(gap+gmp) + 3 ndvi stats
-        # ndvi stats: [diff_mean, diff_std, diff_max]  (geographically debiased)
-        pool_in = self._feat_dim * 2 + 32 * 2 + 3
-        self.proj = nn.Sequential(
-            nn.Linear(pool_in, 256),
-            nn.LayerNorm(256), nn.GELU(), nn.Dropout(0.4),
-        )
-        self.head = ClassificationHead(256)
-
-    @torch.no_grad()
-    def _probe(self):
-        self.backbone.eval()
-        dummy = torch.randn(1, len(S2_BAND_NAMES), 224, 224)
-        try:    out = self.backbone({'S2L2A': dummy})
-        except: out = self.backbone(dummy)
-        feat = out[-1] if isinstance(out, (list,tuple)) else \
-               list(out.values())[-1] if isinstance(out, dict) else out
-        return feat.shape[2] if feat.dim()==3 else feat.shape[1]
-
-    def _extract(self, s2):
-        with torch.no_grad():
-            try:    out = self.backbone({'S2L2A': s2})
-            except: out = self.backbone(s2)
-        feat = out[-1] if isinstance(out, (list,tuple)) else \
-               list(out.values())[-1] if isinstance(out, dict) else out
-        if feat.dim() == 3:
-            B, N, D = feat.shape
-            h = w = int(N**0.5)
-            feat = feat.transpose(1,2).reshape(B, D, h, w)
-        return feat
-
-    def _ndvi_diff_stats(self, s2, corridor):
-        """
-        NDVI-diff = NDVI_inside_corridor - NDVI_outside_corridor
-        This removes the geographic bias (overall vegetation level per AOI)
-        and isolates the corridor-specific vegetation signal.
-        """
-        red  = s2[:, 3:4]
-        nir  = s2[:, 7:8]
-        ndvi = ((nir - red) / (nir + red + 1e-6)).clamp(-1, 1)
-
-        corr_in  = corridor.float()
-        corr_out = (1 - corr_in)
-        n_in     = corr_in.sum(dim=[2,3]).clamp(min=1)
-        n_out    = corr_out.sum(dim=[2,3]).clamp(min=1)
-
-        mean_in  = (ndvi * corr_in).sum(dim=[2,3])  / n_in    # [B,1]
-        mean_out = (ndvi * corr_out).sum(dim=[2,3]) / n_out   # [B,1]
-        diff     = mean_in - mean_out                          # [B,1]
-
-        # Variance of diff-from-mean inside corridor
-        sq_d = ((ndvi - mean_in.view(-1,1,1,1)) * corr_in) ** 2
-        std_in = (sq_d.sum(dim=[2,3]) / n_in).sqrt()          # [B,1]
-
-        # Max NDVI inside corridor
-        ndvi_m = ndvi * corr_in + (-1) * corr_out
-        max_in = ndvi_m.flatten(2).max(dim=2)[0]               # [B,1]
-
-        return torch.cat([diff, std_in, max_in], dim=1)        # [B,3]
-
-    def forward(self, s2, corridor):
-        feat      = self._extract(s2)
-        corr_feat = self.corridor_enc(corridor, feat.shape[2:])
-        gap_bb    = self.gap(feat).flatten(1)
-        gmp_bb    = self.gmp(feat).flatten(1)
-        gap_co    = self.gap(corr_feat).flatten(1)
-        gmp_co    = self.gmp(corr_feat).flatten(1)
-        ndvi      = self._ndvi_diff_stats(s2, corridor)
-        pooled    = torch.cat([gap_bb, gmp_bb, gap_co, gmp_co, ndvi], dim=1)
-        return self.head(self.proj(pooled))
-
-    def train(self, mode=True):
-        super().train(mode)
-        self.backbone.eval()   # always eval
-        return self
-
-    def trainable_params(self):
-        return [p for p in self.parameters() if p.requires_grad]
-
-    def count_params(self):
-        t  = sum(p.numel() for p in self.parameters())
-        tr = sum(p.numel() for p in self.parameters() if p.requires_grad)
-        return t, tr, t-tr
-
-
-# ═══════════════════════════════════════════════════════════════
-# STEP 5 — Training
-# FIX: BCE only (no severity loss)
-# FIX: Focal loss component to handle 88:12 imbalance better
-# FIX: Higher LR (head-only training needs it)
 # ═══════════════════════════════════════════════════════════════
 
 def focal_bce(logit, target, gamma=2.0, smoothing=0.05):
@@ -404,14 +194,14 @@ def run_epoch(model, loader, optimizer, scaler, device, train=True, scheduler=No
 
             if train: optimizer.zero_grad(set_to_none=True)
 
-            with autocast(device_type='cuda'):
+            with autocast(device_type=device.type, enabled=device.type == "cuda"):
                 logit = model(s2, cor)
                 loss  = focal_bce(logit, enc, gamma=2.0, smoothing=0.05)
 
             if train:
                 scaler.scale(loss).backward()
                 scaler.unscale_(optimizer)
-                torch.nn.utils.clip_grad_norm_(model.trainable_params(), 1.0)
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
                 scaler.step(optimizer); scaler.update()
                 if scheduler: scheduler.step()
 
@@ -420,19 +210,22 @@ def run_epoch(model, loader, optimizer, scaler, device, train=True, scheduler=No
     return tracker.compute()
 
 
-def train_model(config):
+def train_model(config, data_dir, image_dir, checkpoint_dir):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Device: {device}\n")
 
     train_dl, val_dl, test_dl, _ = build_dataloaders(
-        config["batch_size"], config["num_workers"])
+        data_dir, image_dir, config["batch_size"], config["num_workers"])
 
-    model = TerraMindModel().to(device)
-    total, trainable, frozen = model.count_params()
+    model = TerraMindEncroachmentModel(pretrained_backbone=True).to(device)
+    trainable_parameters = [parameter for parameter in model.parameters() if parameter.requires_grad]
+    total = sum(parameter.numel() for parameter in model.parameters())
+    trainable = sum(parameter.numel() for parameter in trainable_parameters)
+    frozen = total - trainable
     print(f"Params: {total:,} total | {trainable:,} trainable | {frozen:,} frozen\n")
 
     optimizer = torch.optim.AdamW(
-        model.trainable_params(),
+        trainable_parameters,
         lr=config["lr"],
         weight_decay=config["wd"],
     )
@@ -447,9 +240,9 @@ def train_model(config):
         return 0.05 + 0.95 * 0.5 * (1 + np.cos(np.pi * p))
 
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
-    scaler    = GradScaler()
-    ckpt_dir  = f"{AUG_DIR}/checkpoints"
-    os.makedirs(ckpt_dir, exist_ok=True)
+    scaler = GradScaler("cuda", enabled=device.type == "cuda")
+    ckpt_dir = checkpoint_dir
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
 
     best_auc, patience_ctr, history = -1, 0, []
     hdr = (f"{'Ep':>4}  {'TrLoss':>7} {'TrAUC':>6} {'TrF1':>6}  "
@@ -519,4 +312,21 @@ CONFIG = {
     "num_workers":   2,
 }
 
-model, history, test_metrics = train_model(CONFIG)
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--data-dir", required=True, type=Path, help="Directory with labels.csv and lines/")
+    parser.add_argument("--image-dir", required=True, type=Path, help="Directory with Sentinel-2 TIFFs")
+    parser.add_argument("--checkpoint-dir", type=Path, default=Path("checkpoints"))
+    parser.add_argument("--workers", type=int, default=CONFIG["num_workers"])
+    parser.add_argument("--epochs", type=int, default=CONFIG["epochs"])
+    args = parser.parse_args()
+    if args.workers < 0 or args.epochs < 1:
+        parser.error("--workers must be nonnegative and --epochs must be positive")
+    config = dict(CONFIG, num_workers=args.workers, epochs=args.epochs)
+    np.random.seed(42)
+    torch.manual_seed(42)
+    train_model(config, args.data_dir, args.image_dir, args.checkpoint_dir)
+
+
+if __name__ == "__main__":
+    main()

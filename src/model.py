@@ -1,7 +1,7 @@
 """
 TerraMind encroachment detection model.
 
-The packaged checkpoint includes the full backbone weights, so inference can be
+A complete checkpoint includes the full backbone weights, so inference can be
 run offline by constructing the architecture with ``pretrained=False`` and then
 loading the local state dict.
 """
@@ -171,7 +171,7 @@ class TerraMindEncroachmentModel(nn.Module):
 
 
 def load_checkpoint_model(weights_path, device, pretrained_backbone=False):
-    """Load the packaged checkpoint onto the requested device."""
+    """Load the supplied checkpoint onto the requested device."""
     weights_path = Path(weights_path)
     if not weights_path.exists():
         raise FileNotFoundError(f"Checkpoint not found: {weights_path}")
