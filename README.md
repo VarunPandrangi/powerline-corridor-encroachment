@@ -1,113 +1,30 @@
 # Power Line Corridor Encroachment Detection
 
-This repository packages an inference-first demo for corridor encroachment
-detection on Sentinel-2 patches using a fine-tuned TerraMind backbone.
+A remote-sensing prototype that pairs Sentinel-2 image patches with power-line corridor masks and trains a TerraMind-based classifier to flag possible encroachment.
 
-The checkpoint in `checkpoints/best_model.pt` is bundled with the repository.
-The judge workflow is notebook-based only: run it on Kaggle or Colab with a T4
-GPU.
+![Example Sentinel-2 corridor patches and recorded predictions](checkpoints/demo_panel.png)
 
-## Judge Quickstart
+## Inspect the bundled samples
 
-Target workflow:
-- open a Kaggle or Colab notebook
-- enable a T4 GPU
-- install dependencies in the notebook
-- run one demo command or one inference command
-- get JSON output in under 10 minutes total setup + run time
-
-Recommended runtime:
-- Python 3.11.x
-- Kaggle notebook with a T4 GPU, or Colab notebook with a T4 GPU
-- `runtime.txt` records the target interpreter family used for the packaged path
-
-## Judge Setup
-
-Use one of the notebook flows in `docs/platform_setup.md`.
-
-Run the bundled smoke test:
+Four paired GeoTIFF examples and their labels ship with the repository. The input check reports band count, dimensions, corridor coverage, and the reference label for each pair.
 
 ```bash
-python demo.py
+python -m pip install rasterio numpy
+python inspect_samples.py
 ```
 
-Run one bundled sample:
+## Run model inference
+
+Use Python 3.11 and a T4 GPU where available. The trained checkpoint is required for prediction and must be supplied separately. Place a checkpoint from this project at `checkpoints/best_model.pt` or pass its path with `--weights`.
 
 ```bash
-python infer.py --sample karnataka_nc_g1_r0010
+python -m pip install -r requirements.txt
+python infer.py --sample karnataka_nc_g1_r0010 --weights checkpoints/best_model.pt
+python demo.py --weights checkpoints/best_model.pt
 ```
 
-Run one custom sample pair:
+For your own pair, pass `--s2 PATH --corridor PATH`. [Notebook setup](docs/platform_setup.md) covers Kaggle and Colab. [Training configuration](configs/train_config.json) and the [experiment notebook](notebooks/notebook-%20aeon.ipynb) record the training workflow. The four sample pairs are intended for inspection and smoke checks. Re-training requires the original training manifest and imagery.
 
-```bash
-python infer.py --s2 path/to/patch_s2.tif --corridor path/to/patch_corridor.tif
-```
+## Recorded evaluation
 
-If your Sentinel-2 file follows the `*_s2.tif` naming convention and the
-matching `*_corridor.tif` sits next to it, `--corridor` is optional:
-
-```bash
-python infer.py --s2 path/to/patch_s2.tif
-```
-
-## What The Demo Expects
-
-This model does not take a raw image alone. It requires:
-- one Sentinel-2 patch GeoTIFF
-- one corridor mask GeoTIFF for the same patch
-
-The CLI now makes that explicit and can auto-resolve the corridor mask when the
-file names follow the packaged naming convention.
-
-Bundled sample files live in `sample_input/`:
-- `*_s2.tif` for the Sentinel-2 patch
-- `*_corridor.tif` for the corridor mask
-- `sample_labels.csv` for expected labels on the demo set
-
-## Repository Entry Points
-
-- `infer.py`: single-sample inference CLI
-- `demo.py`: bundled multi-sample smoke test with JSON summary
-- `src/model.py`: model definition and checkpoint loader
-- `src/inference.py`: reusable preprocessing and prediction helpers
-- `train.py`: points to the original notebook-based training flow
-
-## Model Summary
-
-Architecture:
-- TerraMind-1.0-base backbone
-- frozen backbone features
-- corridor encoder CNN
-- pooled backbone + corridor features
-- NDVI difference statistics
-- MLP binary classifier head
-
-Packaged config summary from `configs/train_config.json`:
-- AOI split: train on 6 AOIs, val on `karnataka_ne`, test on `karnataka_nc`
-- image size: `224`
-- threshold: `0.30`
-- best packaged test metrics:
-  - AUC: `0.7866`
-  - AP: `0.9048`
-  - F1: `0.8305`
-  - accuracy: `0.7674`
-
-## Reproducibility Scope
-
-This repository supports reproducible notebook execution for the packaged
-checkpoint and bundled samples on Kaggle or Colab with a T4 GPU.
-
-Full training reproducibility is still notebook-based, not script-based:
-- `train.py` is only a stub
-- the full training flow lives in `notebooks/notebook- aeon.ipynb`
-- the notebook expects notebook-hosted data and internet-backed model access
-
-So there are two different claims:
-- packaged demo reproducibility in Kaggle or Colab: supported here
-- full retraining reproducibility from scratch: not yet fully productized
-
-## Known Limits
-
-- The model needs a corridor mask, not just a raw satellite patch.
-- The current demo path is optimized for verification, not retraining.
-- Jetson latency numbers in `docs/edge_feasibility.md` are still estimates.
+The [saved test evaluation](checkpoints/test_metrics.json) reports ROC AUC **0.787**, average precision **0.905**, F1 **0.831**, and accuracy **0.767**. See the [training curves](checkpoints/training_curves.png) and [edge feasibility notes](docs/edge_feasibility.md) for more context.

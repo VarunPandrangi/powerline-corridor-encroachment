@@ -7,8 +7,8 @@ Examples:
     python infer.py --s2 path/to/patch_s2.tif --corridor path/to/patch_corridor.tif
     python infer.py --s2 path/to/patch_s2.tif
 
-The packaged checkpoint already contains the backbone weights. By default the
-script stays offline and avoids any remote model download.
+Supply the trained checkpoint via --weights. Full checkpoints include the
+backbone and can run without a separate backbone download.
 """
 
 import argparse
@@ -53,7 +53,7 @@ def parse_args():
     parser.add_argument(
         "--allow-backbone-download",
         action="store_true",
-        help="Allow TerraTorch to fetch pretrained backbone weights from the internet. Default is offline execution with the bundled checkpoint.",
+        help="Allow TerraTorch to fetch pretrained backbone weights from the internet. The default expects a complete checkpoint supplied via --weights.",
     )
     return parser.parse_args()
 

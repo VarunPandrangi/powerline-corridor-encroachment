@@ -1,7 +1,9 @@
 # Notebook Setup
 
-This repository is intended to be run only in Kaggle or Colab notebooks with a
-T4 GPU.
+A Kaggle or Colab notebook with a T4 GPU is the recommended runtime. Supply
+your trained checkpoint at `checkpoints/best_model.pt` before running the demo,
+or pass its location via `--weights`. Use `python inspect_samples.py` to inspect
+the bundled examples without a checkpoint.
 
 ## Kaggle
 
@@ -44,8 +46,8 @@ Custom sample pair on Kaggle:
 Option A: clone from GitHub
 
 ```python
-!git clone https://github.com/YOUR_USER/YOUR_REPO.git
-%cd YOUR_REPO
+!git clone https://github.com/VarunPandrangi/powerline-corridor-encroachment.git
+%cd powerline-corridor-encroachment
 !python -m pip install --upgrade pip
 !python -m pip install -r requirements.txt
 !python demo.py

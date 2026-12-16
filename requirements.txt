@@ -4,7 +4,7 @@
 torch
 torchvision
 terratorch==1.2.6
-rasterio==1.5.0
+rasterio>=1.4,<1.5
 tifffile
 imagecodecs
 numpy==2.4.4
