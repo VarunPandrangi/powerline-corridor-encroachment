@@ -2,14 +2,20 @@
 
 A remote-sensing prototype that pairs Sentinel-2 image patches with power-line corridor masks and trains a TerraMind-based classifier to flag possible encroachment.
 
-![Example Sentinel-2 corridor patches and recorded predictions](checkpoints/demo_panel.png)
+![Sample viewer comparing a Sentinel-2 spectral band with the registered corridor mask](docs/screenshots/fresh-corridor-viewer.jpg)
 
 ## Inspect the bundled samples
 
-Four paired GeoTIFF examples and their labels ship with the repository. The input check reports band count, dimensions, corridor coverage, and the reference label for each pair.
+Four paired GeoTIFF examples and their labels ship with the repository. The browser viewer displays each patch beside its registered corridor overlay. Select a sample or spectral band, then adjust the overlay opacity to inspect the underlying raster. Both the viewer and the CLI input check run without model weights.
 
 ```bash
-python -m pip install rasterio numpy
+python -m pip install -r requirements-viewer.txt
+python -m streamlit run view_samples.py
+```
+
+For just the input check, install `rasterio` and `numpy`, then run the following command.
+
+```bash
 python inspect_samples.py
 ```
 
@@ -27,7 +33,7 @@ For your own pair, pass `--s2 PATH --corridor PATH`. [Notebook setup](docs/platf
 
 ## Recorded evaluation
 
-The [saved test evaluation](checkpoints/test_metrics.json) reports ROC AUC **0.787**, average precision **0.905**, F1 **0.831**, and accuracy **0.767**. See the [training curves](checkpoints/training_curves.png) and [edge feasibility notes](docs/edge_feasibility.md) for more context.
+The [saved test evaluation](checkpoints/test_metrics.json) reports ROC AUC **0.787**, average precision **0.905**, F1 **0.831**, and accuracy **0.767**. See the [recorded predictions](checkpoints/demo_panel.png), [training curves](checkpoints/training_curves.png), and [edge feasibility notes](docs/edge_feasibility.md) for more context.
 
 ## How corridor patches are evaluated
 
