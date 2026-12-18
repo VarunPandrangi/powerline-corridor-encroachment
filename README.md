@@ -1,5 +1,7 @@
 # Power Line Corridor Encroachment Detection
 
+[Workflow overview](#workflow-overview) · [Quick check](#quick-check) · [Screens and results](#screens-and-results)
+
 A remote-sensing prototype that pairs Sentinel-2 image patches with power-line corridor masks and trains a TerraMind-based classifier to flag possible encroachment.
 
 ![Power Line Corridor showing sentinel-2 sample and corridor overlay](docs/screenshots/readme-preview.jpg)
@@ -50,3 +52,31 @@ flowchart LR
 ```
 
 With the source dataset, train using `python train.py --data-dir PATH --image-dir PATH --checkpoint-dir checkpoints`. The data directory needs a `labels.csv` manifest with `stem`, `aoi`, `has_line` and `encroached`, and matching line rasters in `lines/`. The image directory holds the Sentinel-2 rasters. The training loader builds each corridor mask in memory and holds out complete geographic areas for validation and testing.
+
+## Workflow overview
+
+![Corridor review workflow](docs/workflow.svg)
+
+1. Select a sample.
+2. Read the spectral band.
+3. Align the corridor mask.
+4. Compare the two views.
+
+## Quick check
+
+1. Open the sample viewer.
+2. Select a patch.
+3. Select a spectral band.
+4. Adjust the mask opacity.
+5. Compare the two views.
+6. Read the reference label from the sample manifest.
+
+**Expected result.** The selected band appears in both views. The right view adds the corridor mask at the selected opacity.
+
+**If the check fails.** Use the paired sample files to check alignment. Supply trained weights separately if you run the classifier.
+
+## Screens and results
+
+![Saved model output for the sample patches](checkpoints/demo_panel.png)
+
+![Saved training curves](checkpoints/training_curves.png)
