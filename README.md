@@ -2,7 +2,7 @@
 
 A remote-sensing prototype that pairs Sentinel-2 image patches with power-line corridor masks and trains a TerraMind-based classifier to flag possible encroachment.
 
-![Sample viewer comparing a Sentinel-2 spectral band with the registered corridor mask](docs/screenshots/fresh-corridor-viewer.jpg)
+![Power Line Corridor showing sentinel-2 sample and corridor overlay](docs/screenshots/readme-preview.jpg)
 
 ## Inspect the bundled samples
 
