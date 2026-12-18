@@ -9,7 +9,7 @@ import torch
 import torch.nn.functional as F
 
 from src.model import load_checkpoint_model
-from src.rasters import KEEP_BANDS, open_aligned_pair
+from src.rasters import KEEP_BANDS, corridor_pixels, open_aligned_pair
 S2_NORM = 10000.0
 TM_SIZE = 224
 DEFAULT_THRESHOLD = 0.30
@@ -56,8 +56,8 @@ def _resize_array(arr, mode):
 
 def load_input_tensors(s2_path, corridor_path, device):
     with open_aligned_pair(s2_path, corridor_path) as (image, mask):
-        s2 = image.read(KEEP_BANDS, out_dtype="float32", masked=True).filled(0) / S2_NORM
-        corridor = mask.read([1], out_dtype="float32", masked=True).filled(0)
+        s2 = np.ma.masked_invalid(image.read(KEEP_BANDS, out_dtype="float32", masked=True)).filled(0) / S2_NORM
+        corridor = corridor_pixels(mask).filled(0)[None, ...]
     s2 = np.clip(s2, 0, 3.0)
     s2_tensor = torch.from_numpy(_resize_array(s2, "bilinear")).unsqueeze(0).to(device)
     corridor_tensor = torch.from_numpy(

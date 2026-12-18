@@ -2,9 +2,18 @@
 
 from contextlib import contextmanager
 
+import numpy as np
 import rasterio
 
 KEEP_BANDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12]
+
+
+def corridor_pixels(mask):
+    values = mask.read(1, out_dtype="float32", masked=True)
+    values = np.ma.masked_invalid(values)
+    if not np.ma.any(values > 0.5):
+        raise ValueError("The corridor mask must contain at least one valid corridor pixel.")
+    return values
 
 
 @contextmanager

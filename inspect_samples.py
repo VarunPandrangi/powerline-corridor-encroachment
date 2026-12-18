@@ -7,15 +7,13 @@ from pathlib import Path
 
 import numpy as np
 
-from src.rasters import open_aligned_pair
+from src.rasters import corridor_pixels, open_aligned_pair
 
 
 def inspect_pair(directory, stem):
     with open_aligned_pair(directory / f"{stem}_s2.tif", directory / f"{stem}_corridor.tif") as (image, mask):
-        mask_array = mask.read(1, masked=True)
+        mask_array = corridor_pixels(mask)
         valid = mask_array.count()
-        if not valid:
-            raise ValueError(f"{stem}: corridor mask has no valid pixels")
         return {
             "sample": stem,
             "bands": image.count,

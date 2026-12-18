@@ -1,6 +1,6 @@
 # Power Line Corridor Encroachment Detection
 
-[Workflow overview](#workflow-overview) · [Quick check](#quick-check) · [Screens and results](#screens-and-results)
+[Workflow overview](#workflow-overview) · [Quick check](#quick-check)
 
 A remote-sensing prototype that pairs Sentinel-2 image patches with power-line corridor masks and trains a TerraMind-based classifier to flag possible encroachment.
 
@@ -21,6 +21,8 @@ For just the input check, install `rasterio` and `numpy`, then run the following
 python inspect_samples.py
 ```
 
+![Change the sample, spectral band, and mask opacity.](docs/screenshots/corridor.gif)
+
 ## Run model inference
 
 Use Python 3.11 and a T4 GPU where available. The trained checkpoint is required for prediction and must be supplied separately. Place a checkpoint from this project at `checkpoints/best_model.pt` or pass its path with `--weights`.
@@ -33,9 +35,15 @@ python demo.py --weights checkpoints/best_model.pt
 
 For your own pair, pass `--s2 PATH --corridor PATH`. [Notebook setup](docs/platform_setup.md) covers Kaggle and Colab. [Training configuration](configs/train_config.json) and the [experiment notebook](notebooks/training-experiment.ipynb) record the training workflow. The four sample pairs are intended for inspection and smoke checks. Re-training requires the original training manifest and imagery.
 
+The model input check rejects a mask with zero valid corridor pixels. It treats nonfinite raster values as missing data.
+
+![Review the classifier outputs recorded for the bundled patch examples.](checkpoints/demo_panel.png)
+
 ## Recorded evaluation
 
 The [saved test evaluation](checkpoints/test_metrics.json) reports ROC AUC **0.787**, average precision **0.905**, F1 **0.831**, and accuracy **0.767**. See the [recorded predictions](checkpoints/demo_panel.png), [training curves](checkpoints/training_curves.png), and [edge feasibility notes](docs/edge_feasibility.md) for more context.
+
+![Review the recorded training curves.](checkpoints/training_curves.png)
 
 ## How corridor patches are evaluated
 
@@ -74,9 +82,3 @@ With the source dataset, train using `python train.py --data-dir PATH --image-di
 **Expected result.** The selected band appears in both views. The right view adds the corridor mask at the selected opacity.
 
 **If the check fails.** Use the paired sample files to check alignment. Supply trained weights separately if you run the classifier.
-
-## Screens and results
-
-![Saved model output for the sample patches](checkpoints/demo_panel.png)
-
-![Saved training curves](checkpoints/training_curves.png)
