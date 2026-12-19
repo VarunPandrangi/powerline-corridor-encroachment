@@ -8,7 +8,7 @@ A remote-sensing prototype that pairs Sentinel-2 image patches with power-line c
 
 ## Inspect the bundled samples
 
-Four paired GeoTIFF examples and their labels ship with the repository. The browser viewer displays each patch beside its registered corridor overlay. Select a sample or spectral band, then adjust the overlay opacity to inspect the underlying raster. Both the viewer and the CLI input check run without model weights.
+Four paired GeoTIFF examples and their labels ship with the repository. The browser viewer displays each patch beside its registered corridor overlay. Select a sample or spectral band, then adjust the overlay opacity to inspect the underlying raster. Select **Download overlay PNG** to save the current view. The file name includes the patch, band and opacity. The image is a display preview. Use the original GeoTIFFs for geospatial analysis. Both the viewer and the CLI input check run without model weights.
 
 ```bash
 python -m pip install -r requirements-viewer.txt

@@ -1,17 +1,21 @@
 """Review co-registered Sentinel-2 and corridor sample rasters in the browser."""
 
 import csv
+from io import BytesIO
+
+from PIL import Image
 from pathlib import Path
 
 import numpy as np
 import streamlit as st
 
-from src.rasters import open_aligned_pair
+from src.rasters import corridor_pixels, open_aligned_pair
 
 SAMPLES = Path(__file__).resolve().parent / "sample_input"
 
 
 def display_band(band):
+    band = np.ma.masked_invalid(band)
     valid = band.compressed()
     if not valid.size:
         return np.zeros((*band.shape, 3), dtype=np.uint8)
@@ -45,7 +49,7 @@ def main():
             opacity = st.slider("Mask opacity", 0, 100, 58, format="%d%%") / 100
             st.caption("The image is stretched from its 2nd to 98th percentile for review.")
         raw = display_band(image.read(band, masked=True))
-        mask = corridor.read(1, masked=True)
+        mask = corridor_pixels(corridor)
         coverage = (mask > 0.5).filled(False)
         overlay = raw.copy()
         overlay[coverage] = np.round(raw[coverage] * (1 - opacity) + np.array([247, 142, 72]) * opacity)
@@ -56,6 +60,12 @@ def main():
         label.metric("Reference label", "Encroached" if samples[stem]["encroached"] == "1" else "Clear")
         covered.metric("Corridor coverage", f"{coverage.sum() / mask.count():.1%}" if mask.count() else "Unavailable")
         dimensions.metric("Patch dimensions", resolution)
+        controls.caption(f"{coverage.sum():,} corridor pixels out of {mask.count():,} valid mask pixels.")
+        export = BytesIO()
+        Image.fromarray(overlay).save(export, format="PNG")
+        controls.download_button("Download overlay PNG", export.getvalue(),
+                                 file_name=f"{stem}-band{band}-opacity{round(opacity * 100)}.png",
+                                 mime="image/png")
         left, right = st.columns(2)
         left.image(raw, caption=f"Sentinel-2 band {band}", width="stretch")
         right.image(overlay, caption="Corridor mask in copper", width="stretch")
