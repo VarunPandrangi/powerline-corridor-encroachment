@@ -12,7 +12,7 @@ from pathlib import Path
 import torch
 
 from src.inference import (
-    DEFAULT_THRESHOLD,
+    resolve_threshold,
     load_input_tensors,
     load_model,
     predict,
@@ -25,7 +25,7 @@ def parse_args():
     parser.add_argument("--sample-dir", default="sample_input")
     parser.add_argument("--labels", default="sample_input/sample_labels.csv")
     parser.add_argument("--weights", default="checkpoints/best_model.pt")
-    parser.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD)
+    parser.add_argument("--threshold", type=float, help="Override checkpoint threshold (legacy default 0.30)")
     parser.add_argument(
         "--device",
         default="cuda" if torch.cuda.is_available() else "cpu",
@@ -61,6 +61,7 @@ def main():
         allow_backbone_download=args.allow_backbone_download,
     )
 
+    cutoff = resolve_threshold(model, args.threshold)
     predictions = []
     correct = 0
     total_latency_ms = 0.0
@@ -79,7 +80,7 @@ def main():
             model,
             s2_tensor,
             corridor_tensor,
-            threshold=args.threshold,
+            threshold=cutoff,
         )
         latency_ms = round((time.perf_counter() - start) * 1000, 2)
         total_latency_ms += latency_ms
@@ -97,7 +98,7 @@ def main():
     summary = {
         "device": str(device),
         "weights": str(Path(args.weights)),
-        "threshold_used": args.threshold,
+        "threshold_used": cutoff,
         "num_samples": len(predictions),
         "num_correct": correct,
         "accuracy": round(correct / len(predictions), 4) if predictions else 0.0,

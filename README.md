@@ -39,6 +39,14 @@ The model input check rejects a mask with zero valid corridor pixels. It treats 
 
 ![Review the classifier outputs recorded for the bundled patch examples.](checkpoints/demo_panel.png)
 
+## How the decision threshold works
+
+Training reserves the northeast area for validation and the north-central area for the final test. It rejects duplicate patch IDs and missing area labels. Each epoch uses validation scores to find the threshold with the highest F1. The checkpoint with the best validation ROC AUC stores that threshold. The test, demo and single-patch commands use it without fitting it again. A score equal to the threshold counts as positive.
+
+Use `--threshold` to override the stored value. Older checkpoints without a threshold use 0.30. Check `threshold_used` in the output. Run `python -m unittest test_decisions` to check the decision logic and the four raster pairs without a downloaded backbone.
+
+The following metrics are from the original training run. The original weights and full training set are unavailable here. The revised selection procedure has no new test score.
+
 ## Recorded evaluation
 
 The [saved test evaluation](checkpoints/test_metrics.json) reports ROC AUC **0.787**, average precision **0.905**, F1 **0.831**, and accuracy **0.767**. See the [recorded predictions](checkpoints/demo_panel.png), [training curves](checkpoints/training_curves.png), and [edge feasibility notes](docs/edge_feasibility.md) for more context.

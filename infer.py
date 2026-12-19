@@ -17,7 +17,6 @@ import json
 import torch
 
 from src.inference import (
-    DEFAULT_THRESHOLD,
     load_input_tensors,
     load_model,
     predict,
@@ -46,7 +45,7 @@ def parse_args():
         help="Path to the corridor mask GeoTIFF. Optional when --s2 follows the '*_s2.tif' naming convention.",
     )
     parser.add_argument("--weights", default="checkpoints/best_model.pt")
-    parser.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD)
+    parser.add_argument("--threshold", type=float, help="Override checkpoint threshold (legacy default 0.30)")
     parser.add_argument(
         "--device",
         default="cuda" if torch.cuda.is_available() else "cpu",
@@ -57,7 +56,7 @@ def parse_args():
         help="Allow TerraTorch to fetch pretrained backbone weights from the internet. The default expects a complete checkpoint supplied via --weights.",
     )
     args = parser.parse_args()
-    if not 0 <= args.threshold <= 1:
+    if args.threshold is not None and not 0 <= args.threshold <= 1:
         parser.error("--threshold must be between 0 and 1")
     if args.corridor and not args.s2:
         parser.error("--corridor requires --s2")

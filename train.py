@@ -11,12 +11,12 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.data import Dataset, DataLoader, WeightedRandomSampler
 from torch.amp import autocast, GradScaler
-from sklearn.metrics import roc_auc_score, f1_score, average_precision_score
+from sklearn.metrics import roc_auc_score, f1_score, average_precision_score, precision_recall_curve
 from scipy.ndimage import binary_dilation
 
 from src.inference import S2_NORM, TM_SIZE
 from src.model import TerraMindEncroachmentModel
-from src.rasters import KEEP_BANDS, open_aligned_pair
+from src.rasters import KEEP_BANDS, corridor_pixels, open_aligned_pair
 
 TARGET_PIXELS = 180
 CORRIDOR_RADIUS = 4
@@ -40,6 +40,10 @@ TEST_AOIS = ['karnataka_nc']
 def build_dataloaders(data_dir, image_dir, batch_size, num_workers):
     df = pd.read_csv(data_dir / "labels.csv")
     df = df[df.has_line == 1].reset_index(drop=True)
+    if df[["aoi", "stem"]].isna().any().any() or df["stem"].duplicated().any():
+        raise ValueError("Each patch must have a unique stem and a geographic area.")
+    if not df["encroached"].isin([0, 1]).all():
+        raise ValueError("Expected binary encroachment labels.")
 
     test  = df[df.aoi.isin(TEST_AOIS)]
     val   = df[df.aoi.isin(VAL_AOIS)]
@@ -61,10 +65,10 @@ def build_dataloaders(data_dir, image_dir, batch_size, num_workers):
     sampler = WeightedRandomSampler(cls_w[labels], len(train), replacement=True)
     print(f"  Sampler: enc=0 seen {cls_w[0]/cls_w[1]:.1f}× more often\n")
 
-    kw = dict(num_workers=num_workers, pin_memory=True)
+    kw = dict(num_workers=num_workers, pin_memory=torch.cuda.is_available())
     return (
         DataLoader(EncroachmentDataset(train, data_dir, image_dir, augment=True),
-                   batch_size, sampler=sampler, drop_last=True, **kw),
+                   batch_size, sampler=sampler, drop_last=False, **kw),
         DataLoader(EncroachmentDataset(val, data_dir, image_dir, augment=False),
                    batch_size, shuffle=False, **kw),
         DataLoader(EncroachmentDataset(test, data_dir, image_dir, augment=False),
@@ -96,8 +100,8 @@ class EncroachmentDataset(Dataset):
         image_path = self.image_dir / f"{stem}_s2.tif"
         line_path = self.data_dir / "lines" / f"{stem}_lines.tif"
         with open_aligned_pair(image_path, line_path) as (image, line):
-            s2 = image.read(KEEP_BANDS, out_dtype="float32", masked=True).filled(0) / S2_NORM
-            corridor = equalize_corridor(line.read(1, masked=True).filled(0))[np.newaxis]
+            s2 = np.ma.masked_invalid(image.read(KEEP_BANDS, out_dtype="float32", masked=True)).filled(0) / S2_NORM
+            corridor = equalize_corridor(corridor_pixels(line).filled(0) > 0.5)[np.newaxis]
         s2 = np.clip(s2, 0, 3.0)
 
         if self.augment:
@@ -159,6 +163,15 @@ def focal_bce(logit, target, gamma=2.0, smoothing=0.05):
     return focal.mean()
 
 
+def validation_threshold(labels, probabilities):
+    """Maximize validation F1. Prefer higher recall when several cutoffs tie."""
+    if len(np.unique(labels)) != 2 or not np.isfinite(probabilities).all():
+        raise ValueError("Threshold selection needs both labels and finite scores.")
+    precision, recall, cutoffs = precision_recall_curve(labels, probabilities)
+    f1 = 2 * precision[:-1] * recall[:-1] / np.maximum(precision[:-1] + recall[:-1], 1e-12)
+    return float(cutoffs[np.argmax(f1)])
+
+
 class MetricTracker:
     def __init__(self): self.reset()
     def reset(self):
@@ -166,14 +179,18 @@ class MetricTracker:
     def update(self, logit, label, loss):
         self.logits.append(logit.detach().cpu())
         self.labels.append(label.detach().cpu())
-        self.losses.append(loss)
-    def compute(self):
+        self.losses.append((loss, label.numel()))
+
+    def compute(self, threshold):
         logits = torch.cat(self.logits).numpy()
         y      = (torch.cat(self.labels).numpy() > 0.5).astype(int)
         probs  = torch.sigmoid(torch.tensor(logits)).numpy()
-        preds  = (probs > 0.5).astype(int)
+        if threshold is None:
+            threshold = validation_threshold(y, probs)
+        preds = (probs >= threshold).astype(int)
         return {
-            "loss": float(np.mean(self.losses)),
+            "threshold": threshold,
+            "loss": sum(loss * n for loss, n in self.losses) / len(y),
             "auc":  float(roc_auc_score(y, probs)) if len(np.unique(y))>1 else 0.0,
             "ap":   float(average_precision_score(y, probs)) if len(np.unique(y))>1 else 0.0,
             "f1":   float(f1_score(y, preds, zero_division=0)),
@@ -181,7 +198,7 @@ class MetricTracker:
         }
 
 
-def run_epoch(model, loader, optimizer, scaler, device, train=True, scheduler=None):
+def run_epoch(model, loader, optimizer, scaler, device, train=True, scheduler=None, threshold=0.5):
     model.train() if train else model.eval()
     tracker = MetricTracker()
     ctx = torch.enable_grad() if train else torch.no_grad()
@@ -207,7 +224,7 @@ def run_epoch(model, loader, optimizer, scaler, device, train=True, scheduler=No
 
             tracker.update(logit, enc, loss.item())
 
-    return tracker.compute()
+    return tracker.compute(threshold)
 
 
 def train_model(config, data_dir, image_dir, checkpoint_dir):
@@ -254,7 +271,7 @@ def train_model(config, data_dir, image_dir, checkpoint_dir):
         t0   = time.time()
         tr_m = run_epoch(model, train_dl, optimizer, scaler, device,
                          train=True, scheduler=scheduler)
-        va_m = run_epoch(model, val_dl, optimizer, scaler, device, train=False)
+        va_m = run_epoch(model, val_dl, optimizer, scaler, device, train=False, threshold=None)
         elapsed = time.time() - t0
         cur_lr  = optimizer.param_groups[0]["lr"]
 
@@ -267,7 +284,7 @@ def train_model(config, data_dir, image_dir, checkpoint_dir):
         if va_m["auc"] > best_auc:
             best_auc, patience_ctr = va_m["auc"], 0
             torch.save({"epoch": ep, "model_state": model.state_dict(),
-                        "val_metrics": va_m}, f"{ckpt_dir}/best_model.pt")
+                        "val_metrics": va_m, "threshold": va_m["threshold"]}, f"{ckpt_dir}/best_model.pt")
             marker = " ★"
         else:
             patience_ctr += 1
@@ -287,7 +304,8 @@ def train_model(config, data_dir, image_dir, checkpoint_dir):
     print("\n── Test evaluation ──")
     ckpt = torch.load(f"{ckpt_dir}/best_model.pt", map_location=device)
     model.load_state_dict(ckpt["model_state"])
-    te_m = run_epoch(model, test_dl, None, scaler, device, train=False)
+    model.decision_threshold = ckpt["threshold"]
+    te_m = run_epoch(model, test_dl, None, scaler, device, train=False, threshold=model.decision_threshold)
     for k in ["auc","ap","f1","acc"]:
         print(f"  {k.upper():6s}: {te_m[k]:.4f}")
 

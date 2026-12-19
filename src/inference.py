@@ -63,12 +63,24 @@ def load_input_tensors(s2_path, corridor_path, device):
     corridor_tensor = torch.from_numpy(
         (_resize_array(corridor, "nearest") > 0.5).astype(np.float32)
     ).unsqueeze(0).to(device)
+    if not corridor_tensor.any():
+        raise ValueError("No corridor pixels remain after resizing.")
     return s2_tensor, corridor_tensor
 
 
-def predict(model, s2_tensor, corridor_tensor, threshold=DEFAULT_THRESHOLD):
+def resolve_threshold(model, override=None):
+    value = getattr(model, "decision_threshold", DEFAULT_THRESHOLD) if override is None else override
+    if not 0 <= value <= 1:
+        raise ValueError("Threshold must be between zero and one.")
+    return value
+
+
+def predict(model, s2_tensor, corridor_tensor, threshold=None):
+    threshold = resolve_threshold(model, threshold)
     with torch.no_grad():
         logit = model(s2_tensor, corridor_tensor)
+    if not torch.isfinite(logit).all():
+        raise ValueError("The classifier returned a nonfinite score.")
     probability = torch.sigmoid(logit).item()
     return {
         "encroached": int(probability >= threshold),

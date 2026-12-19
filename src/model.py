@@ -179,8 +179,10 @@ def load_checkpoint_model(weights_path, device, pretrained_backbone=False):
     model = TerraMindEncroachmentModel(
         pretrained_backbone=pretrained_backbone
     ).to(device)
-    ckpt = torch.load(weights_path, map_location=device)
+    ckpt = torch.load(weights_path, map_location=device, weights_only=True)
     state_dict = ckpt["model_state"] if "model_state" in ckpt else ckpt
     model.load_state_dict(state_dict)
+    if "model_state" in ckpt and "threshold" in ckpt:
+        model.decision_threshold = float(ckpt["threshold"])
     model.eval()
     return model
